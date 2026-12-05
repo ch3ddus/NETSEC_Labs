@@ -5,6 +5,8 @@ app = Quart(__name__)
 
 @app.route('/', methods=['GET'])
 async def index():
+    # Provide a basic response and advertise the HTTP/3 port to clients using
+    # an earlier HTTP version.
     http_version = request.scope.get('http_version', '1.1')
     headers = {}
     
@@ -15,6 +17,8 @@ async def index():
 
 @app.route('/proto', methods=['GET'])
 async def proto():
+    # Report the negotiated HTTP version so clients can verify which protocol
+    # handled the request.
     http_version = request.scope.get('http_version', '1.1')
     if http_version == '3':
         return "HTTP/3\n"
@@ -25,6 +29,8 @@ async def proto():
 
 @app.route('/hash', methods=['POST'])
 async def hash_body():
+    # Hash the raw request bytes so clients can compare the returned SHA-256
+    # digest with a local calculation.
     body = await request.get_data()
     hash_hex = hashlib.sha256(body).hexdigest()
     return f"{hash_hex}\n"

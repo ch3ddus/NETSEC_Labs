@@ -4,21 +4,23 @@ import threading
 HOST = '0.0.0.0'
 PORT = 9001
 
-# Questo è il nostro Key-Value store condiviso tra tutte le connessioni
+# In-memory key-value store shared by all client connections
 store = {}
 
 def process_command(line):
     """
-    Analizza la singola riga inviata dal client e restituisce la risposta formattata.
+    Parse one client command and return its newline-terminated response.
     """
-    # Rimuoviamo il \n o \r\n finale, ma preserviamo gli spazi interni
+    # Keep command parsing and store access in one place so each connection
+    # handler can focus on exchanging lines with its client.
+    # Remove trailing \n or \r\n while preserving spaces in command arguments
     line = line.rstrip('\r\n')
     
-    # Se la riga è vuota, è un errore
+    # Reject empty command lines
     if not line:
         return "ERR\n"
         
-    # Dividiamo al massimo in due parti: il COMANDO e il RESTO della stringa
+    # Split once to separate the command from its arguments
     parts = line.split(' ', 1)
     command = parts[0]
     
@@ -31,79 +33,83 @@ def process_command(line):
         if len(parts) > 1:
             return parts[1] + "\n"
         else:
-            return "ERR\n" # ECHO senza testo
+            return "ERR\n" # ECHO has no text
             
     # 3. SET <key> <value>
     elif command == "SET":
         if len(parts) > 1:
-            # Dividiamo la parte restante in <key> e <value> (al massimo in due)
+            # Split off the key while preserving spaces in the value
             subparts = parts[1].split(' ', 1)
             if len(subparts) == 2:
                 key = subparts[0]
                 value = subparts[1]
                 store[key] = value
                 return "OK\n"
-        return "ERR\n" # SET senza valore o parametri mancanti
+        return "ERR\n" # SET is missing its arguments or the key/value separator
         
     # 4. GET <key>
     elif command == "GET":
         if len(parts) > 1:
             key = parts[1]
-            # La chiave non deve contenere spazi
+            # A key cannot contain spaces
             if ' ' in key:
                 return "ERR\n"
-            # Restituisce il valore o NOT_FOUND
+            # Return the stored value or NOT_FOUND
             return store.get(key, "NOT_FOUND") + "\n"
-        return "ERR\n" # GET senza chiave
+        return "ERR\n" # GET has no key
         
-    # Comando sconosciuto
+    # Unknown command
     return "ERR\n"
 
 def handle_client(conn, addr):
     """
-    Gestisce la connessione attiva con un singolo client.
+    Read commands and send replies over one client connection.
     """
-    print(f"[NUOVA CONNESSIONE] Client connesso da {addr}")
+    print(f"[NEW CONNECTION] Client connected from {addr}")
     
-    # Usiamo makefile per gestire la lettura/scrittura ASCII riga per riga (\n)
+    # This function is the worker for one connection. It keeps that client
+    # connected across multiple commands and closes the socket on exit.
+    # Wrap the TCP stream as ASCII text to read newline-delimited commands
     try:
         with conn.makefile('r', encoding='ascii') as infile, \
              conn.makefile('w', encoding='ascii') as outfile:
             
-            # Legge riga per riga finché il client non chiude la connessione
+            # Read commands until the client closes its end of the stream
             for line in infile:
-                # 1. Elabora la riga
+                # Pass this line to the shared command parser to build the reply
                 response = process_command(line)
                 
-                # 2. Scrive la risposta e svuota il buffer (flush) per forzare l'invio
+                # Flush each reply so the client receives it without waiting for the buffer to fill
                 outfile.write(response)
                 outfile.flush()
                 
     except Exception as e:
-        print(f"[ERRORE] Connessione con {addr} interrotta: {e}")
+        print(f"[ERROR] Connection to {addr} interrupted: {e}")
     finally:
         conn.close()
-        print(f"[DISCONNESSO] Client {addr} disconnesso")
+        print(f"[DISCONNECTED] Client {addr} disconnected")
 
 def start_server():
+    # Set up the listening socket and hand each accepted connection to
+    # handle_client so an idle client cannot block new connections.
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     server.bind((HOST, PORT))
     server.listen()
-    print(f"[START] Server TCP in ascolto su {HOST}:{PORT}")
+    print(f"[START] TCP server listening on {HOST}:{PORT}")
 
     try:
         while True:
-            # Accetta una nuova connessione
+            # Wait for the next client connection
             conn, addr = server.accept()
             
-            # Crea un nuovo thread per gestire questo specifico client
+            # Give this client its own thread so it can issue commands while new clients connect
             thread = threading.Thread(target=handle_client, args=(conn, addr))
-            # Daemon=True assicura che i thread si chiudano se chiudiamo il server
+            # Daemon threads let the process exit even if clients are still connected
             thread.daemon = True 
             thread.start()
     except KeyboardInterrupt:
-        print("\n[STOP] Spegnimento del server in corso...")
+        print("\n[STOP] Shutting down the server...")
     finally:
         server.close()
 

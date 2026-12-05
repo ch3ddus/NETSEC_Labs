@@ -5,13 +5,15 @@ import uuid
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from http import cookies
 
-# Dizionario in memoria per gestire le sessioni (cookie_value -> username)
+# In-memory dictionary for managing sessions (cookie_value -> username)
 sessions = {}
 
 class SecureHandler(BaseHTTPRequestHandler):
     
     def get_session_user(self):
-        """Estrae l'utente dalla sessione verificando il cookie."""
+        """Look up the session user using the session cookie."""
+        # Resolve the cookie to a stored username so protected requests can
+        # identify the logged-in user.
         if 'Cookie' in self.headers:
             c = cookies.SimpleCookie(self.headers['Cookie'])
             if 'session' in c:
@@ -20,12 +22,14 @@ class SecureHandler(BaseHTTPRequestHandler):
         return None
 
     def do_GET(self):
-        # 1. TLS server base
+        # 1. Basic TLS endpoint
+        # Serve the health check and expose the identity established by a
+        # session cookie or a client certificate.
         if self.path == '/':
             self.send_response(200)
             self.end_headers()
             
-        # 2. Login con cookie (Verifica)
+        # 2. Verify the login session cookie
         elif self.path == '/me':
             user = self.get_session_user()
             if user:
@@ -39,14 +43,14 @@ class SecureHandler(BaseHTTPRequestHandler):
                 
         # 3. mTLS Client Authentication
         elif self.path == '/whoami':
-            # Estrae il certificato del client (popolato solo su porta 8444)
+            # Retrieve the client certificate, which is available only on port 8444
             cert = self.request.getpeercert()
             if not cert:
                 self.send_response(401)
                 self.end_headers()
                 return
                 
-            # Cerca il Common Name (CN) nel dizionario del certificato
+            # Find the Common Name (CN) in the certificate subject
             client_cn = None
             for sub in cert.get('subject', []):
                 for key, value in sub:
@@ -67,6 +71,8 @@ class SecureHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         # 2. Login
+        # Handle login and issue a session cookie so subsequent requests can
+        # identify the user.
         if self.path == '/login':
             content_length = int(self.headers.get('Content-Length', 0))
             body = self.rfile.read(content_length)
@@ -74,11 +80,11 @@ class SecureHandler(BaseHTTPRequestHandler):
                 data = json.loads(body)
                 if data.get('password') == 'netsec':
                     user = data.get('user', 'unknown')
-                    # Genera un ID di sessione sicuro e lo salva
+                    # Generate a random session ID and store it
                     session_id = str(uuid.uuid4())
                     sessions[session_id] = user
                     
-                    # Prepara il cookie con attributi di sicurezza richiesti
+                    # Set the required security attributes on the cookie
                     cookie_str = f"session={session_id}; Secure; HttpOnly"
                     
                     self.send_response(200)
@@ -95,38 +101,42 @@ class SecureHandler(BaseHTTPRequestHandler):
             self.end_headers()
 
 def start_tls_server():
-    """Avvia il server TLS normale sulla porta 8443"""
+    """Start the TLS server on port 8443."""
+    # Start the HTTPS listener for clients that authenticate the server
+    # without presenting a certificate.
     httpd = HTTPServer(('0.0.0.0', 8443), SecureHandler)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(certfile="server.crt", keyfile="server.key")
     httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
-    print("Server TLS in ascolto su porta 8443...")
+    print("TLS server listening on port 8443...")
     httpd.serve_forever()
 
 def start_mtls_server():
-    """Avvia il server mTLS (richiede cert. client) sulla porta 8444"""
+    """Start the mTLS server on port 8444 and require a client certificate."""
+    # Start a separate HTTPS listener that verifies client certificates so
+    # /whoami can use the peer identity.
     httpd = HTTPServer(('0.0.0.0', 8444), SecureHandler)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(certfile="server.crt", keyfile="server.key")
     
-    # REGOLE mTLS: Richiede certificato client e verifica tramite la CA del corso
+    # Require a client certificate and verify it against the course CA
     context.verify_mode = ssl.CERT_REQUIRED
     context.load_verify_locations(cafile="ca.crt")
     
     httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
-    print("Server mTLS in ascolto su porta 8444...")
+    print("mTLS server listening on port 8444...")
     httpd.serve_forever()
 
 if __name__ == '__main__':
-    # Esegue i due server in parallelo usando i thread
+    # Run both servers concurrently in separate threads
     t1 = threading.Thread(target=start_tls_server, daemon=True)
     t2 = threading.Thread(target=start_mtls_server, daemon=True)
     t1.start()
     t2.start()
     
     try:
-        # Mantiene in vita il thread principale
+        # Keep the main thread alive
         t1.join()
         t2.join()
     except KeyboardInterrupt:
-        print("\nArresto dei server...")
+        print("\nShutting down the servers...")
